@@ -749,7 +749,7 @@ const ACTIVITIES = [
 // Anciens intitulés conservés dans les données déjà saisies
 const ACTIVITY_ALIASES = { "Balade au pas":"Balade" };
 const normAct = a => ACTIVITY_ALIASES[a] || a;
-const DOC_CATS = ["Vétérinaire","Maréchal","Dentiste","Ostéopathe","Alimentation","Pension","Autre"];
+const DOC_CATS = ["Vétérinaire","Maréchal","Dentiste","Ostéopathe","Alimentation","Pension","Matériel","Autre"];
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const actColor = a => (ACTIVITIES.find(x => x[0] === a) || [,"#999"])[1];
