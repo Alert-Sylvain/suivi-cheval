@@ -321,6 +321,17 @@ body.readonly .ro-hide{display:none !important}
 .recap .rd{font-size:.8rem;color:var(--muted)}
 
 .tip{font-size:.86rem;color:var(--muted);margin:0}
+
+/* Affichage des PDF dans l’appli (PDF.js) */
+.pdf-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:.88rem;color:var(--muted)}
+.pdf-zoom{display:flex;gap:4px}
+.pdf-zoom button{border:1px solid var(--line);background:var(--surface);border-radius:8px;min-width:40px;height:36px;cursor:pointer;font-weight:700;color:var(--ink)}
+.pdf-zoom button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.pdf-pages{overflow:auto;-webkit-overflow-scrolling:touch;display:grid;gap:10px;justify-items:start}
+.pdf-page{width:100%;background:#fff;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.15);position:relative}
+.pdf-page canvas{display:block;width:100%;height:auto;border-radius:6px}
+.pdf-page .pnum{position:absolute;right:6px;bottom:6px;font-size:.72rem;background:rgba(0,0,0,.55);color:#fff;border-radius:999px;padding:1px 7px}
+.thumb.pdf{object-fit:cover;object-position:top;background:#fff;border:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -1633,7 +1644,7 @@ async function renderDocs(){
   if (!all.length){ list.innerHTML = `<div class="empty">Aucune facture pour l’instant.</div>`; return; }
   shown.forEach(f => {
     const it = document.createElement("div"); it.className = "item clickable"; it.tabIndex = 0;
-    const icon = urls[f.path] ? `<img class="thumb" alt="" src="${esc(urls[f.path])}">` : `<div class="ftype">${esc(typeLabel(f))}</div>`;
+    const icon = urls[f.path] ? `<img class="thumb" alt="" src="${esc(urls[f.path])}">` : `<div class="ftype"${isPdf(f) ? ` data-pdf="${f.id}"` : ""}>${esc(typeLabel(f))}</div>`;
     const by = f.created_by ? ` · ajoutée par ${esc(memberName(f.created_by))}` : "";
     it.innerHTML = `${icon}<div class="grow"><div class="title">${esc(f.name)}</div>
       <div class="meta">${esc(f.category || "")} · ${fmt(f.date)}${f.amount != null ? " · " + euro(f.amount) : ""}${by}</div></div>`;
@@ -1652,6 +1663,8 @@ async function renderDocs(){
     it.onclick = () => openDocViewer(f);
     it.onkeydown = ev => { if (ev.key === "Enter") openDocViewer(f); };
     list.append(it);
+    const ph = it.querySelector("[data-pdf]");
+    if (ph) pdfThumb(f).then(url => { if (ph.isConnected) ph.outerHTML = `<img class="thumb pdf" alt="" src="${url}">`; }).catch(() => {});
   });
 }
 async function openDocViewer(f){
@@ -1668,11 +1681,8 @@ async function openDocViewer(f){
   const t = f.mime || "";
   if (t.startsWith("image/")){
     const img = new Image(); img.className = "full"; img.src = viewerUrl; img.alt = f.name; body.append(img);
-  } else if (t === "application/pdf"){
-    const fr = document.createElement("iframe"); fr.src = viewerUrl; fr.title = f.name; body.append(fr);
-    const p = document.createElement("p"); p.className = "muted"; p.style.fontSize = ".88rem";
-    p.textContent = "Si le PDF ne s’affiche pas ici (fréquent sur Android), utilisez « Ouvrir » ci-dessous.";
-    body.append(p);
+  } else if (isPdf(f)){
+    renderPdfInto(body, await blob.arrayBuffer());
   } else if (t.startsWith("text/") || /\.(txt|csv|md)$/i.test(f.name)){
     const pre = document.createElement("pre"); pre.textContent = await blob.text(); body.append(pre);
   } else {
@@ -1681,6 +1691,94 @@ async function openDocViewer(f){
   $("#viewerActions").innerHTML =
     `<a class="ghost" href="${viewerUrl}" target="_blank" rel="noopener">Ouvrir</a>
      <a class="primary" href="${viewerUrl}" download="${esc(f.name)}">Télécharger</a>`;
+}
+
+
+/* ---------- Affichage des PDF dans l’appli (PDF.js, Mozilla) ---------- */
+const PDFJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+const PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+let pdfjsLoading = null;
+function loadPdfJs(){
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (pdfjsLoading) return pdfjsLoading;
+  pdfjsLoading = new Promise((res, rej) => {
+    const sc = document.createElement("script"); sc.src = PDFJS_URL;
+    sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER; res(window.pdfjsLib); };
+    sc.onerror = () => { pdfjsLoading = null; rej(new Error("pdfjs")); };
+    document.head.append(sc);
+  });
+  return pdfjsLoading;
+}
+const isPdf = f => (f.type || f.mime || "") === "application/pdf" || /\.pdf$/i.test(f.name || "");
+async function openPdf(buffer){
+  const lib = await loadPdfJs();
+  return lib.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;   // copie : PDF.js consomme le tampon
+}
+// Affiche toutes les pages dans la visionneuse, dessinées à la demande pendant le défilement
+async function renderPdfInto(body, buffer){
+  body.innerHTML = `<p class="muted">Affichage du PDF…</p>`;
+  let pdf;
+  try { pdf = await openPdf(buffer); }
+  catch(e){
+    body.innerHTML = `<p class="muted">Impossible d’afficher ce PDF ici${navigator.onLine === false ? " (connexion nécessaire la première fois)" : ""}. Utilisez « Ouvrir » ou « Télécharger » ci-dessous.</p>`;
+    return;
+  }
+  if (!body.isConnected) return;
+  const n = pdf.numPages;
+  body.innerHTML = `<div class="pdf-tools"><span>${plural(n, "page", "pages")}</span>
+    <div class="pdf-zoom" role="group" aria-label="Zoom">
+      <button type="button" data-z="100" aria-pressed="true">1×</button><button type="button" data-z="150" aria-pressed="false">1,5×</button><button type="button" data-z="200" aria-pressed="false">2×</button>
+    </div></div><div class="pdf-pages"></div>`;
+  const wrap = body.querySelector(".pdf-pages");
+  const width = Math.max(280, body.clientWidth - 4);
+  const dpr = Math.min(3, (window.devicePixelRatio || 1) * 2);   // rendu net jusqu’au zoom 2×
+  const pages = [];
+  for (let i = 1; i <= n; i++){
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({ scale: 1 });
+    const box = document.createElement("div"); box.className = "pdf-page";
+    box.style.aspectRatio = `${vp.width} / ${vp.height}`;
+    box.innerHTML = `<span class="pnum">${i} / ${n}</span>`;
+    wrap.append(box);
+    pages.push({ page, box, vp, done:false });
+  }
+  const draw = async pg => {
+    if (pg.done) return; pg.done = true;
+    const scale = width / pg.vp.width * dpr;
+    const v = pg.page.getViewport({ scale });
+    const c = document.createElement("canvas"); c.width = Math.floor(v.width); c.height = Math.floor(v.height);
+    pg.box.prepend(c);
+    try { await pg.page.render({ canvasContext: c.getContext("2d"), viewport: v }).promise; } catch(e){}
+    pg.box.style.aspectRatio = "";
+  };
+  if ("IntersectionObserver" in window){
+    const io = new IntersectionObserver(entries => entries.forEach(en => {
+      if (en.isIntersecting){ const pg = pages.find(x => x.box === en.target); if (pg) draw(pg); io.unobserve(en.target); }
+    }), { root: body, rootMargin: "600px 0px" });
+    pages.forEach(pg => io.observe(pg.box));
+  } else pages.forEach(draw);
+  body.querySelectorAll(".pdf-zoom button").forEach(b => b.onclick = () => {
+    body.querySelectorAll(".pdf-zoom button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    pages.forEach(pg => { pg.box.style.width = b.dataset.z + "%"; });
+  });
+}
+// Miniature de la 1re page, pour la liste des factures
+const pdfThumbs = new Map();
+let thumbQueue = Promise.resolve();
+async function pdfThumb(f){
+  if (pdfThumbs.has(f.id)) return pdfThumbs.get(f.id);
+  const p = (thumbQueue = thumbQueue.catch(() => {}).then(async () => {
+    const { data: blob, error } = await sb.storage.from(BUCKET).download(f.path);
+    if (error) throw error;
+    const pdf = await openPdf(await blob.arrayBuffer()), page = await pdf.getPage(1);
+    const vp1 = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: 120 / vp1.width });
+    const c = document.createElement("canvas"); c.width = Math.ceil(v.width); c.height = Math.ceil(v.height);
+    await page.render({ canvasContext: c.getContext("2d"), viewport: v }).promise;
+    const url = c.toDataURL("image/jpeg", .8); pdf.destroy(); return url;
+  }));
+  pdfThumbs.set(f.id, p);
+  p.catch(() => pdfThumbs.delete(f.id));
+  return p;
 }
 
 /* ---------- Soins ---------- */
