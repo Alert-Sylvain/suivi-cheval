@@ -358,6 +358,12 @@ body.readonly .ro-hide{display:none !important}
 .exp-list input{width:20px;height:20px;accent-color:var(--accent);margin:0;flex:none}
 .exp-list .n{margin-left:auto;color:var(--muted);font-size:.84rem;text-align:right}
 .exp-sum{font-size:.92rem;margin:10px 2px 0}
+
+.exp-format{display:grid;gap:6px;margin-bottom:12px}
+.exp-format label{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer;color:var(--ink);font-size:.94rem}
+.exp-format label:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.exp-format input{width:20px;height:20px;accent-color:var(--accent);margin:2px 0 0;flex:none}
+.exp-format .muted{font-size:.82rem}
 </style>
 </head>
 <body>
@@ -531,7 +537,7 @@ body.readonly .ro-hide{display:none !important}
         <button type="button" role="tab" data-sub="vaccins" aria-selected="false">Vaccins</button>
         <button type="button" role="tab" data-sub="vermifuges" aria-selected="false">Vermifuges</button>
       </div>
-      <div style="display:flex;justify-content:flex-end;margin:6px 0 0"><button type="button" class="export-btn" id="exportSuivi">⬇ Exporter le suivi</button></div>
+      <div style="display:flex;justify-content:flex-end;margin:6px 0 0"><button type="button" class="export-btn" id="exportSuivi">⬇ Exporter / carnet de santé</button></div>
       <div data-subpanel="recap">
         <div class="notice" id="recapMissing" hidden style="margin-top:12px">Seule la ferrure est suivie pour l’instant : l’administrateur doit mettre à jour la base de données pour activer ostéopathe, dentiste, vaccins et vermifuges.</div>
         <h2>Prochaines échéances</h2>
@@ -909,10 +915,14 @@ body.readonly .ro-hide{display:none !important}
     <div class="sheet-head"><strong id="exportTitle">Exporter</strong><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
     <div class="sheet-body">
       <p class="muted" style="margin:0 0 8px;font-size:.9rem">Que voulez-vous exporter ?</p>
+      <div class="exp-format" id="exportFormat" hidden>
+        <label><input type="radio" name="expFmt" value="pdf" checked> <span><strong>Carnet de santé (PDF)</strong><br><span class="muted">Récapitulatif global à lire, imprimer ou envoyer au vétérinaire</span></span></label>
+        <label><input type="radio" name="expFmt" value="zip"> <span><strong>Dossier complet (.zip)</strong><br><span class="muted">Le carnet PDF, les récapitulatifs Excel et tous les documents joints</span></span></label>
+      </div>
       <div class="exp-list" id="exportList"></div>
       <label>Période <select id="exportPeriod"></select></label>
       <p class="exp-sum" id="exportSum"></p>
-      <p class="muted" style="font-size:.84rem;margin:6px 2px 0">Vous recevez un fichier .zip : un récapitulatif à ouvrir avec Excel et les documents, rangés par dossier.</p>
+      <p class="muted" id="exportZipNote" style="font-size:.84rem;margin:6px 2px 0">Vous recevez un fichier .zip : un récapitulatif à ouvrir avec Excel et les documents, rangés par dossier.</p>
     </div>
     <div class="sheet-actions">
       <button class="ghost" type="button" data-close>Annuler</button>
@@ -2333,7 +2343,7 @@ function seasonDue(){
   }
   return null;
 }
-function renderRecap(){
+function recapItems(){
   const items = [], t = todayISO();
   const push = (o) => items.push(o);
   // Maréchal
@@ -2376,6 +2386,10 @@ function renderRecap(){
   // Tri : en retard d’abord, puis par date ; les éléments sans date à la fin
   const rank = { late:0, soon:1, ok:2, none:3 };
   items.sort((a, b) => (rank[a.cls] - rank[b.cls]) || ((a.due || "9999") .localeCompare(b.due || "9999")));
+  return items;
+}
+function renderRecap(){
+  const items = recapItems(), t = todayISO();
   const list = $("#recapList"); list.innerHTML = "";
   items.forEach(it => {
     const b = document.createElement("button"); b.type = "button"; b.className = "recap " + it.cls;
@@ -3066,8 +3080,9 @@ function uniqueName(used, folder, name){
   while (used.has(n)) n = `${folder}/${base} (${k++})${ext}`;
   used.add(n); return n;
 }
-async function saveZip(blob, name){
-  const file = new File([blob], name, { type:"application/zip" });
+async function saveZip(blob, name){ return saveFile(blob, name, "application/zip"); }
+async function saveFile(blob, name, type){
+  const file = new File([blob], name, { type });
   try {
     if (IS_IOS && navigator.canShare && navigator.canShare({ files:[file] })){ await navigator.share({ files:[file], title:name }); return; }
   } catch(e){ if (e && e.name === "AbortError") return; }
@@ -3077,8 +3092,13 @@ async function saveZip(blob, name){
 
 // Fenêtre de choix commune. groups : [{ key, label, items:[{ date, amount? }] }]
 let exportJob = null;
-function openExport(title, groups, run, withAmounts){
-  exportJob = { groups, run, withAmounts };
+function openExport(title, groups, run, withAmounts, pdf){
+  exportJob = { groups, run, withAmounts, pdf };
+  $("#exportFormat").hidden = !pdf;
+  if (pdf) document.querySelector('input[name="expFmt"][value="pdf"]').checked = true;
+  const fmtNote = () => { const z = !pdf || document.querySelector('input[name="expFmt"]:checked').value === "zip";
+    $("#exportZipNote").hidden = !z; };
+  document.querySelectorAll('input[name="expFmt"]').forEach(r => r.onchange = fmtNote);
   $("#exportTitle").textContent = title;
   const years = [...new Set(groups.flatMap(g => g.items.map(i => (i.date || "").slice(0, 4))).filter(Boolean))].sort().reverse();
   $("#exportPeriod").innerHTML = `<option value="">Toutes les dates</option>` + years.map(y => `<option value="${y}">Année ${y}</option>`).join("");
@@ -3108,7 +3128,7 @@ function openExport(title, groups, run, withAmounts){
   box.querySelectorAll("[data-g]").forEach(c => c.onchange = refresh);
   $("#exportPeriod").onchange = refresh;
   $("#exportGo").textContent = "Télécharger";
-  refresh();
+  refresh(); fmtNote();
   openSheet("#exportSheet");
 }
 $("#exportGo").onclick = async () => {
@@ -3117,6 +3137,11 @@ $("#exportGo").onclick = async () => {
   const year = $("#exportPeriod").value, btn = $("#exportGo");
   btn.disabled = true; btn.textContent = "Préparation…";
   try {
+    if (exportJob.pdf && document.querySelector('input[name="expFmt"]:checked').value === "pdf"){
+      const c = await exportJob.pdf(keys, year);
+      await saveFile(c.blob, c.name, "application/pdf");
+      closeSheet($("#exportSheet")); toast("Carnet de santé prêt"); return;
+    }
     const Zip = await loadJSZip(), zip = new Zip();
     const name = await exportJob.run(zip, keys, year, (k, n) => { btn.textContent = `Préparation… ${k}/${n}`; });
     btn.textContent = "Compression…";
@@ -3126,11 +3151,98 @@ $("#exportGo").onclick = async () => {
     toast("Export prêt");
   } catch(e){
     console.error(e);
-    toast(e && e.message === "jszip" ? "Connexion internet nécessaire pour préparer l’export" : "L’export a échoué. Réessayez.", 4000);
+    toast(e && (e.message === "jszip" || e.message === "jspdf") ? "Connexion internet nécessaire pour préparer l’export" : "L’export a échoué. Réessayez.", 4000);
   } finally { btn.disabled = false; btn.textContent = "Télécharger"; }
 };
 const inYear = (y, d) => !y || (d || "").startsWith(y);
 const stamp = () => todayISO();
+
+
+/* ---------- Carnet de santé en PDF (jsPDF + tableaux) ---------- */
+let jspdfLoading = null;
+function loadScript(src){ return new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.append(sc); }); }
+function loadJsPdf(){
+  if (window.jspdf && window.jspdf.jsPDF.API.autoTable) return Promise.resolve(window.jspdf.jsPDF);
+  if (jspdfLoading) return jspdfLoading;
+  jspdfLoading = (async () => {
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+    return window.jspdf.jsPDF;
+  })().catch(() => { jspdfLoading = null; throw new Error("jspdf"); });
+  return jspdfLoading;
+}
+// Texte compatible avec les polices standard du PDF (accents conservés)
+const pdfTxt = v => String(v == null ? "" : v).replace(/[  ]/g, " ").replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+  .replace(/…/g, "...").replace(/[–—]/g, "-").replace(/[^\u0000-ÿŒœ€]/g, "").trim();
+const frDate = d => d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? fmt(d, {day:"2-digit", month:"2-digit", year:"numeric"}) : d;
+// opts : { horse, centre, photo:{data,fmt}|null, groups, keys, year, echeances:[{title,status,detail,cls}] }
+async function buildCarnet(o){
+  const jsPDF = await loadJsPdf();
+  const doc = new jsPDF({ unit:"mm", format:"a4" });
+  const W = 210, M = 15, BROWN = [122,74,38], INK = [46,36,27], MUTED = [118,104,90], BEIGE = [242,234,220];
+  // En-tête
+  doc.setFillColor(...BEIGE); doc.rect(0, 0, W, 44, "F");
+  doc.setTextColor(...BROWN); doc.setFont("helvetica", "bold"); doc.setFontSize(11);
+  doc.text("CARNET DE SANTÉ", M, 16);
+  doc.setTextColor(...INK); doc.setFont("times", "bold"); doc.setFontSize(26);
+  doc.text(pdfTxt(o.horse), M, 28);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...MUTED);
+  const sub = [o.centre, `Édité le ${fmt(todayISO())}`, o.year ? `Historique ${o.year}` : "Historique complet"].filter(Boolean).join("  ·  ");
+  doc.text(pdfTxt(sub), M, 36);
+  if (o.photo){ try { doc.addImage(o.photo.data, o.photo.fmt, W - M - 30, 7, 30, 30, undefined, "FAST"); } catch(e){} }
+  let y = 54;
+  const heading = (txt, note) => {
+    if (y > 260){ doc.addPage(); y = 20; }
+    doc.setFont("times", "bold"); doc.setFontSize(15); doc.setTextColor(...BROWN); doc.text(pdfTxt(txt), M, y);
+    doc.setDrawColor(...BROWN); doc.setLineWidth(.4); doc.line(M, y + 2, W - M, y + 2);
+    y += 4;
+    if (note){ doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(...MUTED); doc.text(pdfTxt(note), M, y + 4); y += 6; }
+  };
+  const table = (head, body, extra = {}) => {
+    doc.autoTable(Object.assign({
+      startY: y + 2, head:[head.map(pdfTxt)], body: body.map(r => r.map(pdfTxt)), margin:{ left:M, right:M },
+      styles:{ font:"helvetica", fontSize:9, cellPadding:2, textColor:INK, lineColor:[224,212,192], lineWidth:.2, overflow:"linebreak" },
+      headStyles:{ fillColor:BROWN, textColor:[255,248,238], fontStyle:"bold" },
+      alternateRowStyles:{ fillColor:[251,247,239] }
+    }, extra));
+    y = doc.lastAutoTable.finalY + 10;
+  };
+  // Prochaines échéances
+  if (o.echeances.length){
+    heading("Prochaines échéances", "Calculées à la date d'édition");
+    const color = { late:[162,59,42], soon:[154,106,18] };
+    table(["Échéance", "Statut", "Détail"], o.echeances.map(e => [e.title, e.status, e.detail || ""]), {
+      columnStyles:{ 0:{ cellWidth:45, fontStyle:"bold" }, 1:{ cellWidth:55 } },
+      didParseCell: d => { if (d.section === "body" && d.column.index === 1){ const c = color[o.echeances[d.row.index].cls]; if (c){ d.cell.styles.textColor = c; d.cell.styles.fontStyle = "bold"; } } }
+    });
+  }
+  // Historique, module par module
+  let any = false;
+  const ORDER = ["vaccins","vermifuges","soins","dentiste","osteo","marechal"];
+  o.groups.filter(g => o.keys.includes(g.key)).sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key)).forEach(g => {
+    const items = g.items.filter(i => inYear(o.year, i.date)).sort((a, b) => b.date.localeCompare(a.date));
+    if (!items.length) return;
+    any = true;
+    heading(g.label.replace(/ \(.*\)$/, ""), g.note || "");
+    const withDocs = items.some(it => it.files && it.files.length);   // colonne « Documents » seulement si utile
+    const head = withDocs ? [...g.header, "Documents"] : g.header;
+    table(head, items.map(it => {
+      const row = it.cells.map(c => typeof c === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c) ? frDate(c) : c);
+      if (withDocs) row.push(it.files && it.files.length ? it.files.map(f => f.name).join(", ") : "");
+      return row;
+    }));
+  });
+  if (!any){ heading("Historique"); doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...MUTED); doc.text("Aucune donnée pour la sélection choisie.", M, y + 4); }
+  // Pied de page
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++){
+    doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...MUTED);
+    doc.text(pdfTxt(`Suivi cheval  ·  Carnet de santé de ${o.horse}`), M, 290);
+    doc.text(`Page ${i} / ${n}`, W - M, 290, { align:"right" });
+  }
+  return { blob: doc.output("blob"), name: `Carnet de santé - ${fileSafe(o.horse)} - ${todayISO()}.pdf` };
+}
+const recapForPdf = () => recapItems().map(it => ({ title: it.title, status: it.status, detail: it.detail, cls: it.cls }));
 
 // Un récapitulatif par module + les documents joints, rangés par dossier
 async function exportSuiviZip(zip, groups, keys, year, prog, getData){
@@ -3180,7 +3292,7 @@ $("#exportDocs").onclick = async () => {
 // --- Suivi ---
 $("#exportSuivi").onclick = async () => {
   let shoes = [];
-  try { await loadSuivi(); shoes = await q(sb.from("shoeings").select("*").eq("horse_id", cur.id).order("date")); } catch(e){ return; }
+  try { await loadSuivi(); await loadCare(); shoes = await q(sb.from("shoeings").select("*").eq("horse_id", cur.id).order("date")); } catch(e){ return; }
   const files = hd.files || {}, by = id => id ? memberName(id) : "";
   const groups = [
     { key:"marechal", label:"Maréchal (ferrures)", items: shoes.map(x => ({ date:x.date, cells:[x.date, `${x.interval_weeks} sem.`, nextShoe(x.date, x.interval_weeks), x.note || "", by(x.created_by)], files:[] })),
@@ -3194,8 +3306,19 @@ $("#exportSuivi").onclick = async () => {
       { key:"vermifuges", label:"Vermifuges", items: hd.protocol.vermifuges.map(w => ({ date:w.date, cells:[w.date, SEASONS.find(x => x.key === seasonOf(w.date)).label, w.skip ? "Non traité" : w.product, w.molecule, w.opg == null ? "" : w.opg, w.note, by(w.by)], files: files[w.id] || [] })), header:["Date","Saison","Produit","Molécule","Coproscopie (OPG)","Remarque","Saisi par"] }
     );
   }
+  groups.push({ key:"soins", label:"Soins (traitements)", header:["Traitement","Du","Au","Fréquence","Doses données","Saisi par"],
+    items: treatments.map(t => { const pr = treatProgress(t); return { date:t.start, cells:[t.name, t.start, t.end, `${t.freq} fois par jour`, `${pr.done} / ${pr.total}`, by(t.created_by)], files:[] }; }) });
   if (!groups.some(g => g.items.length)){ toast("Rien à exporter dans le suivi"); return; }
-  openExport("Exporter le suivi", groups, async (zip, keys, year, prog) => exportSuiviZip(zip, groups, keys, year, prog, f => blobOf(f.path)), false);
+  const makeCarnet = async (keys, year) => {
+    let photo = null;
+    if (cur.photo_path){ try { const bl = await downloadBlob(cur.photo_path); photo = { data:new Uint8Array(await bl.arrayBuffer()), fmt: /png/.test(bl.type) ? "PNG" : "JPEG" }; } catch(e){} }
+    return buildCarnet({ horse: cur.name, centre: org.name, photo, groups, keys, year, echeances: recapForPdf() });
+  };
+  openExport("Exporter le suivi", groups, async (zip, keys, year, prog) => {
+    const name = await exportSuiviZip(zip, groups, keys, year, prog, f => blobOf(f.path));
+    const c = await makeCarnet(keys, year); zip.file(c.name, c.blob);
+    return name;
+  }, false, makeCarnet);
 };
 
 /* ---------- Démarrage ---------- */
