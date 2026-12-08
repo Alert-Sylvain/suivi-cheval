@@ -3181,16 +3181,40 @@ async function buildCarnet(o){
   const doc = new jsPDF({ unit:"mm", format:"a4" });
   const W = 210, M = 15, BROWN = [122,74,38], INK = [46,36,27], MUTED = [118,104,90], BEIGE = [242,234,220];
   // En-tête
-  doc.setFillColor(...BEIGE); doc.rect(0, 0, W, 44, "F");
+  // Mesure préalable de la hauteur du bandeau (le texte peut passer sur plusieurs lignes)
+  {
+    let tw = W - 2 * M; if (o.photo) tw -= 40;
+    doc.setFont("times", "bold"); doc.setFontSize(26);
+    const nl = Math.min(2, doc.splitTextToSize(pdfTxt(o.horse), tw).length);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(10);
+    const sl = Math.min(3, doc.splitTextToSize(pdfTxt([o.centre, o.year ? `Historique ${o.year}` : "Historique complet"].filter(Boolean).join("  ·  ")), tw).length);
+    doc.setFillColor(...BEIGE); doc.rect(0, 0, W, Math.max(44, 28 + (nl - 1) * 10 + 8 + (sl - 1) * 4.5 + 7), "F");
+  }
   doc.setTextColor(...BROWN); doc.setFont("helvetica", "bold"); doc.setFontSize(11);
   doc.text("CARNET DE SANTÉ", M, 16);
+  // Photo à droite, proportions conservées (cadre de 34 × 34 mm)
+  let textW = W - 2 * M;
+  if (o.photo){
+    try {
+      const pr = doc.getImageProperties(o.photo.data), box = 34, r = Math.min(box / pr.width, box / pr.height);
+      const iw = pr.width * r, ih = pr.height * r;
+      doc.addImage(o.photo.data, o.photo.fmt, W - M - iw, 6 + (box - ih) / 2, iw, ih, undefined, "FAST");
+      textW = W - 2 * M - box - 6;   // le texte s’arrête avant la photo
+    } catch(e){}
+  }
   doc.setTextColor(...INK); doc.setFont("times", "bold"); doc.setFontSize(26);
-  doc.text(pdfTxt(o.horse), M, 28);
+  const nameLines = doc.splitTextToSize(pdfTxt(o.horse), textW).slice(0, 2);
+  doc.text(nameLines, M, 28);
+  let hy = 28 + (nameLines.length - 1) * 10 + 8;
   doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...MUTED);
-  const sub = [o.centre, `Édité le ${fmt(todayISO())}`, o.year ? `Historique ${o.year}` : "Historique complet"].filter(Boolean).join("  ·  ");
-  doc.text(pdfTxt(sub), M, 36);
-  if (o.photo){ try { doc.addImage(o.photo.data, o.photo.fmt, W - M - 30, 7, 30, 30, undefined, "FAST"); } catch(e){} }
-  let y = 54;
+  const sub = [o.centre, o.year ? `Historique ${o.year}` : "Historique complet"].filter(Boolean).join("  ·  ");
+  const subLines = doc.splitTextToSize(pdfTxt(sub), textW).slice(0, 3);
+  doc.text(subLines, M, hy);
+  hy += (subLines.length - 1) * 4.5;
+  // Hauteur du bandeau selon le texte
+  const bandH = Math.max(44, hy + 7);
+  doc.setFillColor(...BEIGE);
+  let y = bandH + 10;
   const heading = (txt, note) => {
     if (y > 260){ doc.addPage(); y = 20; }
     doc.setFont("times", "bold"); doc.setFontSize(15); doc.setTextColor(...BROWN); doc.text(pdfTxt(txt), M, y);
@@ -3225,9 +3249,10 @@ async function buildCarnet(o){
     any = true;
     heading(g.label.replace(/ \(.*\)$/, ""), g.note || "");
     const withDocs = items.some(it => it.files && it.files.length);   // colonne « Documents » seulement si utile
-    const head = withDocs ? [...g.header, "Documents"] : g.header;
+    const keep = g.header.map((h, k) => h === "Saisi par" ? -1 : k).filter(k => k >= 0);   // pas de « Saisi par » dans le carnet
+    const head = withDocs ? [...keep.map(k => g.header[k]), "Documents"] : keep.map(k => g.header[k]);
     table(head, items.map(it => {
-      const row = it.cells.map(c => typeof c === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c) ? frDate(c) : c);
+      const row = keep.map(k => it.cells[k]).map(c => typeof c === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c) ? frDate(c) : c);
       if (withDocs) row.push(it.files && it.files.length ? it.files.map(f => f.name).join(", ") : "");
       return row;
     }));
@@ -3237,7 +3262,7 @@ async function buildCarnet(o){
   const n = doc.getNumberOfPages();
   for (let i = 1; i <= n; i++){
     doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...MUTED);
-    doc.text(pdfTxt(`Suivi cheval  ·  Carnet de santé de ${o.horse}`), M, 290);
+    doc.text(pdfTxt(`Suivi cheval  ·  Carnet de santé de ${o.horse}  ·  Édité le ${fmt(todayISO())}`), M, 290);
     doc.text(`Page ${i} / ${n}`, W - M, 290, { align:"right" });
   }
   return { blob: doc.output("blob"), name: `Carnet de santé - ${fileSafe(o.horse)} - ${todayISO()}.pdf` };
