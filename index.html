@@ -338,6 +338,12 @@ body.readonly .ro-hide{display:none !important}
 .org-item{display:flex;align-items:center;gap:12px;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer}
 .org-item[aria-current=true]{border-color:var(--accent);background:var(--accent-soft)}
 .org-item .on{margin-left:auto;color:var(--accent);font-weight:700}
+
+.org-row{display:flex;gap:6px;align-items:stretch}
+.org-row .org-item{flex:1}
+.org-del{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:12px;width:46px;cursor:pointer;color:var(--alert);font-size:1.1rem}
+.del-summary{background:var(--alert-soft);border-radius:12px;padding:12px 14px;font-size:.92rem;margin:0 0 12px}
+.del-summary ul{margin:6px 0 0;padding-left:18px}
 </style>
 </head>
 <body>
@@ -849,6 +855,20 @@ body.readonly .ro-hide{display:none !important}
   </div>
 </div>
 
+<!-- Suppression d’un centre -->
+<div class="overlay" id="orgDelSheet" hidden style="z-index:60">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="orgDelTitle">
+    <div class="sheet-head"><strong id="orgDelTitle">Supprimer un centre équestre</strong><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <div class="sheet-body">
+      <div class="del-summary" id="orgDelSummary"></div>
+      <form id="orgDelForm">
+        <label>Pour confirmer, tapez le nom exact du centre <input type="text" id="orgDelConfirm" autocomplete="off" required></label>
+        <button class="danger-block" type="button" data-submit id="orgDelBtn" disabled>Supprimer définitivement</button>
+      </form>
+    </div>
+  </div>
+</div>
+
 <!-- Confirmation -->
 <div class="overlay" id="confirmSheet" style="z-index:70;align-items:center;padding:16px" hidden>
   <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="confirmText" style="border-radius:18px;max-width:420px">
@@ -982,7 +1002,7 @@ function errMsg(e){
   if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return "Pas de connexion internet. Réessayez.";
   if (/invitations_org_id_email_key|duplicate key.*invitations/i.test(m)) return "Une invitation existe déjà pour cette adresse.";
   if (/Payload too large|exceeded the maximum allowed size|too large/i.test(m)) return "Fichier trop volumineux (20 Mo maximum).";
-  if (/déjà partie|Non connecté|Seul l|Nom du centre/i.test(m)) return m;
+  if (/déjà partie|Non connecté|Seul l|Nom du centre|Centre introuvable/i.test(m)) return m;
   if (/same.*password|different from the old/i.test(m)) return "Choisissez un mot de passe différent de l’ancien.";
   return "Erreur : " + m;
 }
@@ -1160,7 +1180,13 @@ function openOrgSheet(){
     b.setAttribute("aria-current", String(x.org.id === org.id));
     b.innerHTML = `<span><strong>${esc(x.org.name)}</strong><br><span class="muted" style="font-size:.86rem">${ROLES[x.member.role]}${x.member.is_admin ? " · administrateur" : ""}</span></span>${x.org.id === org.id ? `<span class="on">Actuel</span>` : ""}`;
     b.onclick = () => { closeSheet($("#orgSheet")); if (x.org.id !== org.id) switchOrg(x.org.id); };
-    list.append(b);
+    if (platformAdmin){
+      const row = document.createElement("div"); row.className = "org-row";
+      const del = document.createElement("button"); del.type = "button"; del.className = "org-del"; del.textContent = "🗑";
+      del.setAttribute("aria-label", "Supprimer " + x.org.name);
+      del.onclick = () => openOrgDelete(x.org);
+      row.append(b, del); list.append(row);
+    } else list.append(b);
   });
   $("#orgCreate").hidden = !platformAdmin;
   $("#newOrgName").value = "";
@@ -1173,6 +1199,43 @@ async function switchOrg(id){
   catch(e){ showLoading("Impossible de charger ce centre. Vérifiez votre connexion.", () => switchOrg(id)); }
 }
 $("#switchOrg").onclick = openOrgSheet;
+
+/* ---------- Suppression d’un centre (administrateur de la plateforme) ---------- */
+let orgToDelete = null, orgDelPaths = [];
+async function openOrgDelete(o){
+  orgToDelete = o; orgDelPaths = [];
+  $("#orgDelConfirm").value = ""; $("#orgDelBtn").disabled = true;
+  $("#orgDelSummary").innerHTML = `<p class="muted" style="margin:0">Calcul de ce qui sera supprimé…</p>`;
+  openSheet("#orgDelSheet");
+  try {
+    const hs = await q(sb.from("horses").select("id,photo_path").eq("org_id", o.id));
+    const ids = hs.map(h => h.id);
+    const [ms, docs, sf] = await Promise.all([
+      q(sb.from("members").select("id").eq("org_id", o.id)),
+      ids.length ? q(sb.from("documents").select("path").in("horse_id", ids)) : [],
+      ids.length ? sb.from("suivi_files").select("path").in("horse_id", ids).then(r => r.data || []) : []
+    ]);
+    orgDelPaths = [...docs.map(d => d.path), ...sf.map(d => d.path), ...hs.map(h => h.photo_path)].filter(Boolean);
+    $("#orgDelSummary").innerHTML = `<strong>« ${esc(o.name)} » sera supprimé définitivement, pour tous ses membres.</strong>
+      <ul><li>${plural(hs.length, "cheval", "chevaux")} et tout ${hs.length > 1 ? "leur" : "son"} suivi (activités, soins, ferrures, vaccins, vermifuges…)</li>
+      <li>${plural(ms.length, "membre", "membres")} et les invitations en attente</li>
+      <li>${plural(orgDelPaths.length, "fichier", "fichiers")} (factures, photos, comptes rendus)</li></ul>
+      <p style="margin:8px 0 0">Cette action est irréversible. Les comptes des membres ne sont pas supprimés : ils pourront être invités dans un autre centre.</p>`;
+  } catch(e){ closeSheet($("#orgDelSheet")); }
+}
+$("#orgDelConfirm").addEventListener("input", () => {
+  $("#orgDelBtn").disabled = !orgToDelete || $("#orgDelConfirm").value.trim() !== orgToDelete.name;
+});
+onSubmit("#orgDelForm", async () => {
+  const o = orgToDelete; if (!o || $("#orgDelConfirm").value.trim() !== o.name) return;
+  // 1. Fichiers du stockage (tant que les droits sur les chevaux existent encore), 2. le centre et ses données
+  await removeFiles(orgDelPaths);
+  await q(sb.rpc("delete_organization", { p_org: o.id }));
+  closeSheet($("#orgDelSheet")); closeSheet($("#orgSheet"));
+  toast(`« ${o.name} » a été supprimé`, 3500);
+  if (savedOrg() === o.id){ try { localStorage.removeItem("orgId"); } catch(e){} }
+  cur = null; await afterLogin();
+});
 onSubmit("#orgCreateForm", async () => {
   const id = await q(sb.rpc("create_organization", { p_name: $("#newOrgName").value.trim(), p_display_name: me ? me.display_name : "" }));
   closeSheet($("#orgSheet"));
