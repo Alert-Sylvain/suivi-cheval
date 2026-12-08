@@ -315,6 +315,17 @@ nav button.rec span::after{content:"";display:inline-block;width:8px;height:8px;
 .pdf-page canvas{display:block;width:100%;height:auto;border-radius:6px}
 .pdf-page .pnum{position:absolute;right:6px;bottom:6px;font-size:.72rem;background:rgba(0,0,0,.55);color:#fff;border-radius:999px;padding:1px 7px}
 .thumb.pdf{object-fit:cover;object-position:top;background:#fff;border:1px solid var(--line)}
+
+/* Export */
+.export-btn{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:7px 14px;font-weight:600;font-size:.88rem;color:var(--accent);cursor:pointer}
+.h2row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.h2row h2{margin-right:auto}
+.exp-list{display:grid;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 10px;margin-bottom:12px}
+.exp-list label{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:.96rem;padding:8px 2px;border-top:1px solid var(--line);cursor:pointer}
+.exp-list label:first-child{border-top:none;font-weight:700}
+.exp-list input{width:20px;height:20px;accent-color:var(--accent);margin:0;flex:none}
+.exp-list .n{margin-left:auto;color:var(--muted);font-size:.84rem;text-align:right}
+.exp-sum{font-size:.92rem;margin:10px 2px 0}
 </style>
 </head>
 <body>
@@ -380,7 +391,7 @@ nav button.rec span::after{content:"";display:inline-block;width:8px;height:8px;
         </label>
         <button class="primary" type="button" data-submit>Ajouter la facture</button>
       </form>
-      <h2>Factures</h2>
+      <div class="h2row"><h2>Factures</h2><button type="button" class="export-btn" id="exportDocs">⬇ Exporter</button></div>
       <div class="chips" id="docFilters"></div>
       <div class="total" id="docTotal"></div>
       <div class="list" id="docList"></div>
@@ -422,6 +433,7 @@ nav button.rec span::after{content:"";display:inline-block;width:8px;height:8px;
         <button type="button" role="tab" data-sub="vaccins" aria-selected="false">Vaccins</button>
         <button type="button" role="tab" data-sub="vermifuges" aria-selected="false">Vermifuges</button>
       </div>
+      <div style="display:flex;justify-content:flex-end;margin:6px 0 0"><button type="button" class="export-btn" id="exportSuivi">⬇ Exporter le suivi</button></div>
       <div data-subpanel="recap">
         <h2>Prochaines échéances</h2>
         <div class="list" id="recapList"></div>
@@ -733,6 +745,24 @@ nav button.rec span::after{content:"";display:inline-block;width:8px;height:8px;
     <div class="sheet-actions">
       <button class="ghost" type="button" data-close>Annuler</button>
       <button class="primary" type="button" id="copyPaste" disabled>Coller</button>
+    </div>
+  </div>
+</div>
+
+<!-- Export -->
+<div class="overlay" id="exportSheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+    <div class="sheet-head"><strong id="exportTitle">Exporter</strong><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <div class="sheet-body">
+      <p class="muted" style="margin:0 0 8px;font-size:.9rem">Que voulez-vous exporter ?</p>
+      <div class="exp-list" id="exportList"></div>
+      <label>Période <select id="exportPeriod"></select></label>
+      <p class="exp-sum" id="exportSum"></p>
+      <p class="muted" style="font-size:.84rem;margin:6px 2px 0">Vous recevez un fichier .zip : un récapitulatif à ouvrir avec Excel et les documents, rangés par dossier.</p>
+    </div>
+    <div class="sheet-actions">
+      <button class="ghost" type="button" data-close>Annuler</button>
+      <button class="primary" type="button" id="exportGo">Télécharger</button>
     </div>
   </div>
 </div>
@@ -2587,6 +2617,159 @@ async function renderProtocol(){
       }));
   });
 }
+
+
+/* =====================================================================
+   EXPORT (factures et suivi) : un .zip avec un récapitulatif Excel et les fichiers
+   ===================================================================== */
+let jszipLoading = null;
+function loadJSZip(){
+  if (window.JSZip) return Promise.resolve(window.JSZip);
+  if (jszipLoading) return jszipLoading;
+  jszipLoading = new Promise((res, rej) => {
+    const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
+    sc.onload = () => res(window.JSZip); sc.onerror = () => { jszipLoading = null; rej(new Error("jszip")); };
+    document.head.append(sc);
+  });
+  return jszipLoading;
+}
+// Fichier CSV lisible par Excel (séparateur « ; », accents conservés)
+function csvText(header, rows){
+  const cell = v => { v = v == null ? "" : String(v); return /[";\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  return "﻿" + [header, ...rows].map(r => r.map(cell).join(";")).join("\r\n");
+}
+const fileSafe = n => (n || "fichier").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 120) || "fichier";
+const amountCsv = n => n == null || n === "" ? "" : Number(n).toFixed(2).replace(".", ",");
+function uniqueName(used, folder, name){
+  let base = fileSafe(name), ext = "", m = base.match(/^(.*?)(\.[A-Za-z0-9]{1,5})$/);
+  if (m){ base = m[1]; ext = m[2]; }
+  let n = `${folder}/${base}${ext}`, k = 2;
+  while (used.has(n)) n = `${folder}/${base} (${k++})${ext}`;
+  used.add(n); return n;
+}
+async function saveZip(blob, name){
+  const file = new File([blob], name, { type:"application/zip" });
+  try {
+    if (IS_IOS && navigator.canShare && navigator.canShare({ files:[file] })){ await navigator.share({ files:[file], title:name }); return; }
+  } catch(e){ if (e && e.name === "AbortError") return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// Fenêtre de choix commune. groups : [{ key, label, items:[{ date, amount? }] }]
+let exportJob = null;
+function openExport(title, groups, run, withAmounts){
+  exportJob = { groups, run, withAmounts };
+  $("#exportTitle").textContent = title;
+  const years = [...new Set(groups.flatMap(g => g.items.map(i => (i.date || "").slice(0, 4))).filter(Boolean))].sort().reverse();
+  $("#exportPeriod").innerHTML = `<option value="">Toutes les dates</option>` + years.map(y => `<option value="${y}">Année ${y}</option>`).join("");
+  const box = $("#exportList"); box.innerHTML = "";
+  const all = document.createElement("label"); all.innerHTML = `<input type="checkbox" id="expAll" checked> Tout <span class="n"></span>`; box.append(all);
+  groups.forEach(g => {
+    const l = document.createElement("label");
+    l.innerHTML = `<input type="checkbox" data-g="${g.key}" checked> ${esc(g.label)} <span class="n"></span>`;
+    box.append(l);
+  });
+  const refresh = () => {
+    const y = $("#exportPeriod").value, inY = i => !y || (i.date || "").startsWith(y);
+    let n = 0, total = 0;
+    groups.forEach(g => {
+      const its = g.items.filter(inY), cb = box.querySelector(`[data-g="${g.key}"]`);
+      const sum = its.reduce((a, i) => a + (Number(i.amount) || 0), 0);
+      cb.parentElement.querySelector(".n").textContent = its.length ? `${its.length}${withAmounts && sum ? " · " + euro(sum) : ""}` : "aucun";
+      if (cb.checked){ n += its.length; total += sum; }
+    });
+    const cbs = [...box.querySelectorAll("[data-g]")];
+    $("#expAll").checked = cbs.every(c => c.checked);
+    $("#expAll").indeterminate = !$("#expAll").checked && cbs.some(c => c.checked);
+    $("#exportSum").innerHTML = n ? `<strong>${plural(n, "élément", "éléments")}</strong>${withAmounts && total ? ` · total ${euro(total)}` : ""}` : "Rien à exporter avec cette sélection.";
+    $("#exportGo").disabled = !n;
+  };
+  $("#expAll").onchange = () => { box.querySelectorAll("[data-g]").forEach(c => c.checked = $("#expAll").checked); refresh(); };
+  box.querySelectorAll("[data-g]").forEach(c => c.onchange = refresh);
+  $("#exportPeriod").onchange = refresh;
+  $("#exportGo").textContent = "Télécharger";
+  refresh();
+  openSheet("#exportSheet");
+}
+$("#exportGo").onclick = async () => {
+  if (!exportJob) return;
+  const keys = [...document.querySelectorAll("#exportList [data-g]:checked")].map(c => c.dataset.g);
+  const year = $("#exportPeriod").value, btn = $("#exportGo");
+  btn.disabled = true; btn.textContent = "Préparation…";
+  try {
+    const Zip = await loadJSZip(), zip = new Zip();
+    const name = await exportJob.run(zip, keys, year, (k, n) => { btn.textContent = `Préparation… ${k}/${n}`; });
+    btn.textContent = "Compression…";
+    const blob = await zip.generateAsync({ type:"blob", compression:"DEFLATE", compressionOptions:{ level:6 } });
+    await saveZip(blob, name);
+    closeSheet($("#exportSheet"));
+    toast("Export prêt");
+  } catch(e){
+    console.error(e);
+    toast(e && e.message === "jszip" ? "Connexion internet nécessaire pour préparer l’export" : "L’export a échoué. Réessayez.", 4000);
+  } finally { btn.disabled = false; btn.textContent = "Télécharger"; }
+};
+const inYear = (y, d) => !y || (d || "").startsWith(y);
+const stamp = () => todayISO();
+
+// Un récapitulatif par module + les documents joints, rangés par dossier
+async function exportSuiviZip(zip, groups, keys, year, prog, getData){
+  const sel = groups.filter(g => keys.includes(g.key));
+  const total = sel.reduce((a, g) => a + g.items.filter(i => inYear(year, i.date)).reduce((b, i) => b + i.files.length, 0), 0);
+  const used = new Set(); let k = 0;
+  for (const g of sel){
+    const items = g.items.filter(i => inYear(year, i.date)).sort((a, b) => a.date.localeCompare(b.date));
+    if (!items.length) continue;   // pas de récapitulatif vide
+    const rows = [];
+    for (const it of items){
+      const names = [];
+      for (const f of it.files){
+        prog(++k, total);
+        const path = uniqueName(used, `Suivi/${g.label.replace(/ \(.*\)$/, "")}`, `${it.date} - ${f.name}`);
+        zip.file(path, await getData(f)); names.push(path);
+      }
+      rows.push([...it.cells, names.join(" | ")]);
+    }
+    zip.file(`Suivi - ${g.label.replace(/ \(.*\)$/, "")}.csv`, csvText([...g.header, "Documents joints"], rows));
+  }
+  return `Suivi - ${fileSafe(cur.name)} - ${stamp()}.zip`;
+}
+
+// --- Factures (version locale : fichiers dans le téléphone) ---
+$("#exportDocs").onclick = async () => {
+  const all = (await filesOf("invoice")).sort((a, b) => a.date.localeCompare(b.date));
+  if (!all.length){ toast("Aucune facture à exporter"); return; }
+  const cats = DOC_CATS.filter(c => all.some(f => (f.cat || "Autre") === c));
+  const groups = cats.map(c => ({ key:c, label:c, items: all.filter(f => (f.cat || "Autre") === c) }));
+  openExport("Exporter les factures", groups, async (zip, keys, year, prog) => {
+    const sel = all.filter(f => keys.includes(f.cat || "Autre") && inYear(year, f.date));
+    const used = new Set(), rows = [];
+    sel.forEach((f, i) => {
+      prog(i + 1, sel.length);
+      const path = uniqueName(used, `Factures/${f.cat || "Autre"}`, `${f.date} - ${f.name}`);
+      zip.file(path, f.data);
+      rows.push([f.date, f.cat || "Autre", f.name, amountCsv(f.amount), path]);
+    });
+    zip.file("Récapitulatif des factures.csv", csvText(["Date","Catégorie","Document","Montant (€)","Fichier dans le zip"], rows));
+    return `Factures - ${fileSafe(cur.name)} - ${stamp()}.zip`;
+  }, true);
+};
+
+// --- Suivi ---
+$("#exportSuivi").onclick = async () => {
+  const files = await attachmentsByRef();
+  const groups = [
+    { key:"marechal", label:"Maréchal (ferrures)", items: [...hd.shoeing].sort((a, b) => a.date.localeCompare(b.date)).map(x => ({ date:x.date, cells:[x.date, `${x.interval} sem.`, nextShoe(x), x.note || ""], files:[] })),
+      header:["Date","Intervalle","Prochaine ferrure prévue","Remarque"] },
+    { key:"osteo", label:"Ostéopathe", items: hd.practitioners.osteo.map(e => ({ date:e.date, cells:[e.date, e.who, e.note], files: files[e.id] || [] })), header:["Date","Praticien","Remarque"] },
+    { key:"dentiste", label:"Dentiste", items: hd.practitioners.dentiste.map(e => ({ date:e.date, cells:[e.date, e.who, e.note], files: files[e.id] || [] })), header:["Date","Praticien","Remarque"] },
+    { key:"vaccins", label:"Vaccins", items: hd.protocol.injections.map(i => ({ date:i.date, cells:[i.date, STAGES[i.stage], i.vaccines.map(v => VACCINES[v].label).join(" + "), i.products.join(", "), i.note], files: files[i.id] || [] })), header:["Date","Étape","Vaccins","Produits","Remarque"] },
+    { key:"vermifuges", label:"Vermifuges", items: hd.protocol.vermifuges.map(w => ({ date:w.date, cells:[w.date, SEASONS.find(x => x.key === seasonOf(w.date)).label, w.skip ? "Non traité" : w.product, w.molecule, w.opg == null ? "" : w.opg, w.note], files: files[w.id] || [] })), header:["Date","Saison","Produit","Molécule","Coproscopie (OPG)","Remarque"] }
+  ];
+  if (!groups.some(g => g.items.length)){ toast("Rien à exporter dans le suivi"); return; }
+  openExport("Exporter le suivi", groups, async (zip, keys, year, prog) => exportSuiviZip(zip, groups, keys, year, prog, f => f.data), false);
+};
 
 /* ---------- Démarrage ---------- */
 (async function init(){
