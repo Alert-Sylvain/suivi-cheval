@@ -345,6 +345,8 @@ body.readonly .ro-hide{display:none !important}
 .org-del{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:12px;width:46px;cursor:pointer;color:var(--alert);font-size:1.1rem}
 .del-summary{background:var(--alert-soft);border-radius:12px;padding:12px 14px;font-size:.92rem;margin:0 0 12px}
 .del-summary ul{margin:6px 0 0;padding-left:18px}
+
+.move-block{display:grid;gap:8px;border-top:1px dashed var(--line);padding-top:12px;margin-top:4px}
 </style>
 </head>
 <body>
@@ -728,6 +730,12 @@ body.readonly .ro-hide{display:none !important}
           <div class="rider-fields" id="riderFields"></div>
         </div>
         <button class="primary" type="button" data-submit id="horseSubmit">Ajouter le cheval</button>
+        <div class="move-block" id="moveHorseBlock" hidden>
+          <label>Changer de centre équestre
+            <select id="moveHorseOrg"></select>
+          </label>
+          <button class="ghost" type="button" id="moveHorseBtn">Déplacer ce cheval</button>
+        </div>
         <button class="danger-block" type="button" id="deleteHorse" hidden>Supprimer ce cheval</button>
       </form>
     </div>
@@ -1016,7 +1024,7 @@ function errMsg(e){
   if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return "Pas de connexion internet. Réessayez.";
   if (/invitations_org_id_email_key|duplicate key.*invitations/i.test(m)) return "Une invitation existe déjà pour cette adresse.";
   if (/Payload too large|exceeded the maximum allowed size|too large/i.test(m)) return "Fichier trop volumineux (20 Mo maximum).";
-  if (/déjà partie|Non connecté|Seul l|Nom du centre|Centre introuvable/i.test(m)) return m;
+  if (/déjà partie|Non connecté|Seul l|Nom du centre|Centre introuvable|Cheval introuvable/i.test(m)) return m;
   if (/same.*password|different from the old/i.test(m)) return "Choisissez un mot de passe différent de l’ancien.";
   return "Erreur : " + m;
 }
@@ -1445,6 +1453,9 @@ function openHorseForm(id){
   $("#horseSheetTitle").textContent = h ? "Modifier le profil" : "Ajouter un cheval";
   $("#horseSubmit").textContent = h ? "Enregistrer" : "Ajouter le cheval";
   $("#deleteHorse").hidden = !(h && me.is_admin);
+  const others = myOrgs.filter(x => x.org.id !== org.id);
+  $("#moveHorseBlock").hidden = !(h && platformAdmin && others.length);
+  $("#moveHorseOrg").innerHTML = `<option value="">Choisir le centre…</option>` + others.map(x => `<option value="${x.org.id}">${esc(x.org.name)}</option>`).join("");
   $("#horseNameInput").value = h ? h.name : "";
   $("#horsePhotoInput").value = "";
   $("#multiRiders").checked = !!(h && h.multi);
@@ -1498,6 +1509,19 @@ onSubmit("#horseForm", async () => {
   else renderHome();
 });
 $("#editHorse").onclick = () => openHorseForm(cur.id);
+$("#moveHorseBtn").onclick = async () => {
+  const h = horses.find(x => x.id === editingId), dest = myOrgs.find(x => x.org.id === $("#moveHorseOrg").value);
+  if (!h) return;
+  if (!dest){ toast("Choisissez le centre de destination"); return; }
+  if (!(await askConfirm(`Déplacer ${h.name} de « ${org.name} » vers « ${dest.org.name} » ? Tout son historique le suit (activités, factures, soins, suivi, photos). Les droits d’accès particuliers donnés sur ce cheval dans « ${org.name} » seront retirés.`, "Déplacer"))) return;
+  try {
+    await q(sb.rpc("move_horse", { p_horse: h.id, p_org: dest.org.id }));
+    await loadHorses();
+    closeSheet($("#horseSheet"));
+    toast(`${h.name} est maintenant dans « ${dest.org.name} »`, 3500);
+    if (history.state && history.state.horse){ try { history.back(); } catch(e){ goHome(); } } else goHome();
+  } catch(e){}
+};
 $("#deleteHorse").onclick = async () => {
   const h = horses.find(x => x.id === editingId);
   if (!(await askConfirm(`Supprimer ${h.name} et toutes ses données (activités, factures, soins, suivi, photos) pour tous les membres ? Cette action est définitive.`, `Supprimer ${h.name}`))) return;
