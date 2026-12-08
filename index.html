@@ -332,6 +332,12 @@ body.readonly .ro-hide{display:none !important}
 .pdf-page canvas{display:block;width:100%;height:auto;border-radius:6px}
 .pdf-page .pnum{position:absolute;right:6px;bottom:6px;font-size:.72rem;background:rgba(0,0,0,.55);color:#fff;border-radius:999px;padding:1px 7px}
 .thumb.pdf{object-fit:cover;object-position:top;background:#fff;border:1px solid var(--line)}
+
+/* Choix du centre équestre */
+.org-switch{margin-top:6px;border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 12px;font-size:.84rem;font-weight:600;color:var(--accent);cursor:pointer}
+.org-item{display:flex;align-items:center;gap:12px;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer}
+.org-item[aria-current=true]{border-color:var(--accent);background:var(--accent-soft)}
+.org-item .on{margin-left:auto;color:var(--accent);font-weight:700}
 </style>
 </head>
 <body>
@@ -400,10 +406,10 @@ body.readonly .ro-hide{display:none !important}
   <div style="display:grid;gap:8px;margin-top:12px">
     <button class="ghost" type="button" id="checkInvites">Vérifier mes invitations</button>
   </div>
-  <h2>Créer une nouvelle structure</h2>
-  <form id="setupForm" class="panel">
-    <p class="muted" style="margin:0;font-size:.9rem">À faire une seule fois, par la personne qui administrera l’outil. Vous deviendrez Gérant(e) et administrateur.</p>
-    <label>Nom de la structure <input type="text" id="orgNameInput" required maxlength="80" placeholder="ex. Association Les Écuries du Vallon"></label>
+  <h2 id="setupCreateTitle" hidden>Créer un centre équestre</h2>
+  <form id="setupForm" class="panel" hidden>
+    <p class="muted" style="margin:0;font-size:.9rem">Réservé à l’administrateur de la plateforme. Vous deviendrez Gérant(e) et administrateur de ce centre.</p>
+    <label>Nom du centre équestre <input type="text" id="orgNameInput" required maxlength="80" placeholder="ex. Association Les Écuries du Vallon"></label>
     <label>Votre prénom et nom <input type="text" id="setupName" required maxlength="60"></label>
     <button class="primary" type="button" data-submit>Créer la structure</button>
   </form>
@@ -416,6 +422,7 @@ body.readonly .ro-hide{display:none !important}
     <div class="htext">
       <h1 id="orgName"></h1>
       <p id="homeHello"></p>
+      <button type="button" class="org-switch" id="switchOrg" hidden>Changer de centre ▾</button>
     </div>
     <button class="icon-btn" id="openMembers" aria-label="Membres et droits d’accès" hidden>👥</button>
     <button class="icon-btn" id="openAccount" aria-label="Mon compte">👤</button>
@@ -824,6 +831,24 @@ body.readonly .ro-hide{display:none !important}
   </div>
 </div>
 
+<!-- Centres équestres -->
+<div class="overlay" id="orgSheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="orgSheetTitle">
+    <div class="sheet-head"><strong id="orgSheetTitle">Mes centres équestres</strong><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <div class="sheet-body">
+      <div class="list" id="orgList"></div>
+      <div id="orgCreate" hidden>
+        <h3>Créer un centre équestre</h3>
+        <form id="orgCreateForm" class="panel">
+          <label>Nom du centre équestre <input type="text" id="newOrgName" required maxlength="80" placeholder="ex. Écurie des Trois Chênes"></label>
+          <p class="muted" style="margin:0;font-size:.86rem">Vous en deviendrez Gérant(e) et administrateur. Invitez ensuite son équipe avec le bouton 👥.</p>
+          <button class="primary" type="button" data-submit>Créer le centre</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Confirmation -->
 <div class="overlay" id="confirmSheet" style="z-index:70;align-items:center;padding:16px" hidden>
   <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="confirmText" style="border-radius:18px;max-width:420px">
@@ -957,7 +982,7 @@ function errMsg(e){
   if (/Failed to fetch|NetworkError|Load failed|network/i.test(m)) return "Pas de connexion internet. Réessayez.";
   if (/invitations_org_id_email_key|duplicate key.*invitations/i.test(m)) return "Une invitation existe déjà pour cette adresse.";
   if (/Payload too large|exceeded the maximum allowed size|too large/i.test(m)) return "Fichier trop volumineux (20 Mo maximum).";
-  if (/déjà partie|Non connecté/i.test(m)) return m;
+  if (/déjà partie|Non connecté|Seul l|Nom du centre/i.test(m)) return m;
   if (/same.*password|different from the old/i.test(m)) return "Choisissez un mot de passe différent de l’ancien.";
   return "Erreur : " + m;
 }
@@ -1070,11 +1095,23 @@ document.querySelectorAll("[data-logout]").forEach(b => b.onclick = async () => 
   document.querySelectorAll(".overlay").forEach(o => o.hidden = true);
   await sb.auth.signOut();
 });
-function resetState(){ hidePasswords(); user = me = org = cur = null; members = []; myAccess = []; horses = []; signedCache.clear(); }
+function resetState(){ hidePasswords(); myOrgs = []; platformAdmin = false; user = me = org = cur = null; members = []; myAccess = []; horses = []; signedCache.clear(); }
 
+let myOrgs = [], platformAdmin = false;
+const savedOrg = () => { try { return localStorage.getItem("orgId"); } catch(e){ return null; } };
+const rememberOrg = id => { try { localStorage.setItem("orgId", id); } catch(e){} };
 async function loadMe(){
-  const rows = await q(sb.from("members").select("*").eq("user_id", user.id).order("created_at").limit(1));
-  me = rows[0] || null;
+  const rows = await q(sb.from("members").select("*").eq("user_id", user.id).order("created_at"));
+  const pa = await sb.rpc("is_platform_admin");
+  platformAdmin = !pa.error && pa.data === true;   // faux tant que la base n’est pas mise à jour
+  myOrgs = [];
+  if (rows.length){
+    const os = await q(sb.from("organizations").select("id,name").in("id", rows.map(r => r.org_id)));
+    myOrgs = rows.map(r => ({ member: r, org: os.find(o => o.id === r.org_id) })).filter(x => x.org)
+      .sort((a, b) => a.org.name.localeCompare(b.org.name, "fr"));
+  }
+  const pick = myOrgs.find(x => x.org.id === savedOrg()) || myOrgs[0];
+  me = pick ? pick.member : null;
   if (!me){ org = null; return; }
   const [o, ms, acc] = await Promise.all([
     q(sb.from("organizations").select("*").eq("id", me.org_id).single()),
@@ -1103,14 +1140,44 @@ async function afterLogin(){
 /* ---------- Première connexion ---------- */
 function showSetup(){
   $("#setupEmail").textContent = "Connecté(e) avec " + user.email;
+  $("#setupForm").hidden = $("#setupCreateTitle").hidden = !platformAdmin;
   $("#setupName").value = (user.user_metadata && user.user_metadata.display_name) || "";
   showScreen("setup");
 }
 $("#checkInvites").onclick = afterLogin;
 onSubmit("#setupForm", async () => {
-  await q(sb.rpc("create_organization", { p_name: $("#orgNameInput").value.trim(), p_display_name: $("#setupName").value.trim() }));
-  toast("Structure créée");
+  const id = await q(sb.rpc("create_organization", { p_name: $("#orgNameInput").value.trim(), p_display_name: $("#setupName").value.trim() }));
+  if (id) rememberOrg(id);
+  toast("Centre équestre créé");
   await afterLogin();
+});
+
+/* ---------- Choix du centre équestre ---------- */
+function openOrgSheet(){
+  const list = $("#orgList"); list.innerHTML = "";
+  myOrgs.forEach(x => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "org-item";
+    b.setAttribute("aria-current", String(x.org.id === org.id));
+    b.innerHTML = `<span><strong>${esc(x.org.name)}</strong><br><span class="muted" style="font-size:.86rem">${ROLES[x.member.role]}${x.member.is_admin ? " · administrateur" : ""}</span></span>${x.org.id === org.id ? `<span class="on">Actuel</span>` : ""}`;
+    b.onclick = () => { closeSheet($("#orgSheet")); if (x.org.id !== org.id) switchOrg(x.org.id); };
+    list.append(b);
+  });
+  $("#orgCreate").hidden = !platformAdmin;
+  $("#newOrgName").value = "";
+  openSheet("#orgSheet");
+}
+async function switchOrg(id){
+  rememberOrg(id);
+  showLoading("Changement de centre…");
+  try { cur = null; await loadMe(); await loadHorses(); goHome(); toast(org.name); }
+  catch(e){ showLoading("Impossible de charger ce centre. Vérifiez votre connexion.", () => switchOrg(id)); }
+}
+$("#switchOrg").onclick = openOrgSheet;
+onSubmit("#orgCreateForm", async () => {
+  const id = await q(sb.rpc("create_organization", { p_name: $("#newOrgName").value.trim(), p_display_name: me ? me.display_name : "" }));
+  closeSheet($("#orgSheet"));
+  toast("Centre équestre créé");
+  await switchOrg(id);
 });
 
 /* ---------- Accueil ---------- */
@@ -1126,6 +1193,8 @@ function horsePhotoHTML(h, urls, cls){
 async function renderHome(){
   $("#orgName").textContent = org.name;
   $("#homeHello").textContent = `${me.display_name} · ${ROLES[me.role]}${me.is_admin ? " · administrateur" : ""}`;
+  $("#switchOrg").hidden = !(myOrgs.length > 1 || platformAdmin);
+  $("#switchOrg").textContent = myOrgs.length > 1 ? `Changer de centre (${myOrgs.length}) ▾` : "Mes centres ▾";
   $("#openMembers").hidden = !me.is_admin;
   document.title = "Suivi cheval";
   const grid = $("#horseGrid");
