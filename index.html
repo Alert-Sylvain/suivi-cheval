@@ -341,6 +341,7 @@ body.readonly .ro-hide{display:none !important}
 
 .org-row{display:flex;gap:6px;align-items:stretch}
 .org-row .org-item{flex:1}
+.org-ren{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:12px;width:46px;cursor:pointer;font-size:1.05rem}
 .org-del{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:12px;width:46px;cursor:pointer;color:var(--alert);font-size:1.1rem}
 .del-summary{background:var(--alert-soft);border-radius:12px;padding:12px 14px;font-size:.92rem;margin:0 0 12px}
 .del-summary ul{margin:6px 0 0;padding-left:18px}
@@ -855,6 +856,19 @@ body.readonly .ro-hide{display:none !important}
   </div>
 </div>
 
+<!-- Renommer un centre -->
+<div class="overlay" id="orgRenSheet" hidden style="z-index:60">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="orgRenTitle">
+    <div class="sheet-head"><strong id="orgRenTitle">Renommer le centre équestre</strong><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <div class="sheet-body">
+      <form id="orgRenForm">
+        <label>Nouveau nom <input type="text" id="orgRenName" required maxlength="80" autocomplete="off"></label>
+        <button class="primary" type="button" data-submit>Enregistrer le nom</button>
+      </form>
+    </div>
+  </div>
+</div>
+
 <!-- Suppression d’un centre -->
 <div class="overlay" id="orgDelSheet" hidden style="z-index:60">
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="orgDelTitle">
@@ -1185,7 +1199,10 @@ function openOrgSheet(){
       const del = document.createElement("button"); del.type = "button"; del.className = "org-del"; del.textContent = "🗑";
       del.setAttribute("aria-label", "Supprimer " + x.org.name);
       del.onclick = () => openOrgDelete(x.org);
-      row.append(b, del); list.append(row);
+      const ren = document.createElement("button"); ren.type = "button"; ren.className = "org-ren"; ren.textContent = "✏️";
+      ren.setAttribute("aria-label", "Renommer " + x.org.name);
+      ren.onclick = () => openOrgRename(x.org);
+      row.append(b, ren, del); list.append(row);
     } else list.append(b);
   });
   $("#orgCreate").hidden = !platformAdmin;
@@ -1199,6 +1216,27 @@ async function switchOrg(id){
   catch(e){ showLoading("Impossible de charger ce centre. Vérifiez votre connexion.", () => switchOrg(id)); }
 }
 $("#switchOrg").onclick = openOrgSheet;
+
+/* ---------- Renommer un centre ---------- */
+let orgToRename = null;
+function openOrgRename(o){
+  orgToRename = o;
+  $("#orgRenName").value = o.name;
+  openSheet("#orgRenSheet");
+  setTimeout(() => { $("#orgRenName").focus(); $("#orgRenName").select(); }, 50);
+}
+onSubmit("#orgRenForm", async () => {
+  const o = orgToRename, name = $("#orgRenName").value.trim();
+  if (!o || !name) return;
+  if (name === o.name){ closeSheet($("#orgRenSheet")); return; }
+  const rows = await q(sb.from("organizations").update({ name }).eq("id", o.id).select("id"));
+  if (!rows.length){ toast("Vous n’avez pas les droits pour renommer ce centre"); return; }
+  closeSheet($("#orgRenSheet"));
+  toast(`Centre renommé en « ${name} »`);
+  await loadMe();
+  if (cur === null) renderHome();
+  openOrgSheet();
+});
 
 /* ---------- Suppression d’un centre (administrateur de la plateforme) ---------- */
 let orgToDelete = null, orgDelPaths = [];
